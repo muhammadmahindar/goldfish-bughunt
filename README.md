@@ -54,24 +54,48 @@ For one project only, copy the folder to `.claude/skills/` in that project.
 
 ## Use
 
-1. Commit or stash your work. The skill stops if the git tree is not clean.
-2. Start Claude Code in auto mode, so the loop can run without approval prompts:
+### 1. Prepare the project
 
-   ```bash
-   claude --permission-mode auto
-   ```
+- Use Claude Code v2.1.139 or later. `/goal` needs it.
+- Commit or stash your work. The skill stops if the git tree is not clean.
+- Make sure the tests can run on your machine (for example, a local database). If they cannot run, the skill can verify only by reading the code.
 
-3. Send this goal:
+### 2. Start the hunt
 
-   ```text
-   /goal Run the goldfish-bughunt skill and follow it exactly. The goal is met only when one of these is true: (1) your latest message shows the "=== BUGHUNT COMPLETE ===" block, and the transcript shows a final full-sweep round by new fresh subagents with 0 confirmed findings, every confirmed bug FIXED with an APPROVE fix review or BLOCKED with a written reason, and build, test, lint and typecheck runs after the last fix that exit 0, with no test deleted, skipped or weakened and no suppression comment added; or (2) your latest message shows the "=== BUGHUNT HALTED: ROUND CAP ===" block.
-   ```
+Start Claude Code in auto mode, so the loop can run without approval prompts:
 
-To change the defaults, add them to the goal, for example `Run the goldfish-bughunt skill with ROUND_CAP=5 SCOPE=src/ ...`.
+```bash
+cd your-project
+claude --permission-mode auto
+```
+
+Then send this goal:
+
+```text
+/goal Run the goldfish-bughunt skill and follow it exactly. The goal is met only when one of these is true: (1) your latest message shows the "=== BUGHUNT COMPLETE ===" block, and the transcript shows a final full-sweep round by new fresh subagents with 0 confirmed findings, every confirmed bug FIXED with an APPROVE fix review or BLOCKED with a written reason, and build, test, lint and typecheck runs after the last fix that exit 0, with no test deleted, skipped or weakened and no suppression comment added; or (2) your latest message shows the "=== BUGHUNT HALTED: ROUND CAP ===" block.
+```
+
+To change the defaults, put them after the skill name, for example `/goal Run the goldfish-bughunt skill with ROUND_CAP=4 SCOPE=src/ and follow it exactly. ...`
 
 You can also start it with `/goldfish-bughunt` and no goal. Then Claude can stop before the loop is complete.
 
-`/goal` needs Claude Code v2.1.139 or later.
+### First run
+
+Start with a small `SCOPE` and `ROUND_CAP=2`. Then you can see how many tokens one round uses before you run it on the whole codebase.
+
+### 3. While it runs
+
+- After each round, Claude prints a `=== BUGHUNT ROUND <n> RESULT ===` block.
+- Type `/goal` to see the status, the turn count, and the token use.
+- Press `Ctrl+O` to see why the goal is not met yet.
+- Type `/goal clear` to stop the hunt.
+- If the session stops, run `claude --continue`. The goal comes back, and the skill continues from `.bughunt/ledger.md`.
+
+### 4. When it ends
+
+- Read `.bughunt/REPORT.md`. The BLOCKED and UNCERTAIN items need your decision.
+- Examine the `bughunt/<date>` branch. It has one commit for each bug or root-cause group.
+- Merge the branch yourself. The skill does not merge it.
 
 ## Config
 
