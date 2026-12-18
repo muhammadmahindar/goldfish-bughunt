@@ -1,6 +1,6 @@
 ---
 name: goldfish-bughunt
-description: Whole-repository bug hunt and fix loop in the Elephant-Goldfish style. Covers code, tests, config, CI/CD, scripts, infrastructure, database, dependencies and docs. Fresh-context subagents hunt, verify, find root causes and review fixes with no context leak. The main agent fixes root causes only, with regression tests, characterization tests and changed-line coverage, round after round, until a full sweep finds no confirmed bug. Use only when the user explicitly asks for a goldfish bug hunt or a full-repository bug hunt and fix loop, usually together with /goal.
+description: Whole-repository bug hunt and fix loop in the Elephant-Goldfish style. Starts at the project core (the directory it runs in, or the detected core) and moves outward ring by ring, then ends with a full sweep. Covers code, tests, config, CI/CD, scripts, infrastructure, database, dependencies and docs. Fresh-context subagents hunt, verify, find root causes and review fixes with no context leak. The main agent fixes root causes only, with regression tests, characterization tests and changed-line coverage, round after round, until a full sweep finds no confirmed bug. Use only when the user explicitly asks for a goldfish bug hunt or a full-repository bug hunt and fix loop, usually together with /goal.
 ---
 
 # Goldfish Bughunt
@@ -13,8 +13,10 @@ Arguments (optional): $ARGUMENTS
 The user can change these values in the arguments, for example `ROUND_CAP=5 SCOPE=src/`. Arguments replace the defaults. Write the final values to `.bughunt/config.md`.
 
 - SCOPE: whole repository: every file that the project owns (or a list of paths)
+- START: auto (where the hunt starts; see Section 6A. Or give a path)
 - MAX_PARALLEL: 6 (subagents that run at the same time)
-- ROUND_CAP: 8 (stop after this many rounds if no round is clean)
+- RING_ROUND_CAP: 3 (max rounds on one ring before you move to the next ring)
+- ROUND_CAP: 15 (max rounds in total; stop after this many if the final sweep is not clean)
 - UNIT_SIZE: 1500–3000 lines per review unit
 - LENSES: L1–L12 (all)
 - MIN_SEVERITY: low (ignore findings below this level)
@@ -27,7 +29,7 @@ You keep the full context. You plan, send work, set status, and apply fixes.
 You do NOT hunt, verify, or review. Fresh GOLDFISH subagents do that work.
 Do not reject a finding because of your own opinion. Only a Verifier can reject a finding.
 Keep all state in `.bughunt/`. Do not trust your memory of earlier rounds.
-After each context compaction, read `.bughunt/PROTOCOL.md`, `.bughunt/config.md`, `.bughunt/ledger.md` and `.bughunt/rounds.md` again. Then continue.
+After each context compaction, read `.bughunt/PROTOCOL.md`, `.bughunt/config.md`, `.bughunt/rings.md`, `.bughunt/ledger.md` and `.bughunt/rounds.md` again. Then continue from the phase and ring in `rounds.md`.
 
 ## 2. Hard rules
 
@@ -46,7 +48,7 @@ If `.bughunt/ledger.md` already exists, a hunt was started before. Do not do the
 
 1. Add `.bughunt/` to `.git/info/exclude`.
 2. Run `git status`. If the tree is not clean, STOP and tell the user.
-3. Write the full text of this skill (all of it below the frontmatter) to `.bughunt/PROTOCOL.md`. Write the CONFIG values to `.bughunt/config.md`.
+3. Write the full text of this skill (all of it below the frontmatter) to `.bughunt/PROTOCOL.md`. Write the CONFIG values to `.bughunt/config.md`. Also write the directory where Claude Code runs (the current working directory) and the repo root.
 4. Create the branch `bughunt/<YYYY-MM-DD>` from the current HEAD.
 5. Find the commands. Look in README, package manifests, Makefile, task runners, and CI config. Write them to `.bughunt/commands.md`:
    - Core: build, test, lint, typecheck.
@@ -55,7 +57,7 @@ If `.bughunt/ledger.md` already exists, a hunt was started before. Do not do the
    - Use checkers that the project already has, or that are already installed, or that run with `npx` or `pipx run` without a change to project files. Do not add dependencies to the project only for the hunt. If a checker is not available, write "not available" and continue.
 6. Run all commands. Write the results to `.bughunt/baseline.md`: exit codes, pass and fail counts, names of failing tests, checker errors, and the coverage percentage.
 7. For each baseline failure: if the cause is the environment (missing service, missing secret, missing tool), mark it ENV. If not, add it to the ledger as a NEW finding with source `baseline`. The failure output is its evidence.
-8. Make the inventory. Run `git ls-files`. Put each file in one kind:
+8. Make the inventory. Run `git ls-files` from the repo root. Put each file in one kind:
    - `code`: application and library source
    - `test`: tests, fixtures, test helpers
    - `config`: app config, env files and examples, feature flags, settings
@@ -74,7 +76,8 @@ If `.bughunt/ledger.md` already exists, a hunt was started before. Do not do the
     - code ↔ ci, scripts, infra: build commands, paths, ports, env wiring, health checks vs the real code
     - code ↔ deps: library APIs that the code uses vs the installed versions
     - docs ↔ code: documented commands, options, routes, and env vars vs the real ones
-11. Create `.bughunt/ledger.md` and `.bughunt/rounds.md`.
+11. Find the start point and build the rings (Section 6A). Write `.bughunt/rings.md`.
+12. Create `.bughunt/ledger.md` and `.bughunt/rounds.md`.
 
 ## 4. Context leak rules
 
@@ -210,6 +213,36 @@ Use the lenses for each unit kind:
 - L11 Dependencies: manifest and lock file out of sync, versions with known vulnerabilities (run the audit checker), conflicting versions, packages that the code imports but the manifest does not list, dev dependencies used at runtime, code that uses an API the installed version does not have.
 - L12 Docs: documented commands, options, routes, env vars, or examples that do not match the code and make a user do the wrong thing.
 
+## 6A. Rings — from the core outward
+
+The hunt starts at the core of the project. Then it moves outward one ring at a time.
+
+**Find the start point:**
+
+1. If the user gave START, use it.
+2. If not, and Claude Code runs in a subdirectory of the repo, that directory is the start point.
+3. If not (Claude Code runs at the repo root), find the core:
+   - Find the entry points: main files, server or app start, CLI commands, request handlers, jobs, and the public API of a library.
+   - Make the import graph of first-party code. Use the import statements or the language tools.
+   - The core is the code units with the main domain logic: units that the entry points reach and that many other units import. Do not select pure helpers (formatting, logging, small utilities) as core.
+   - The core has at least 1 unit and at most about 20% of the code units.
+
+**The rings:**
+
+| Ring | Name | Units and boundaries |
+| --- | --- | --- |
+| 0 | Core | The code units of the start point or the core. The code ↔ code boundaries inside them. |
+| 1 | Near | Code units one import step from ring 0 (callers and callees). The tests of rings 0 and 1. All boundaries that touch ring 0. |
+| 2 | Code | All other code units and their tests, including other packages of the repo. All other code ↔ code boundaries. |
+| 3 | Runtime | config, database, and deps units. The code ↔ config, code ↔ database, and code ↔ deps boundaries. |
+| 4 | Delivery | ci, scripts, and infra units. The code ↔ ci, scripts, and infra boundaries. |
+| 5 | Docs | docs units. The docs ↔ code boundaries. |
+
+- Put each unit and each boundary in one ring only: the lowest ring that matches.
+- Skip a ring that has no units.
+- Write `.bughunt/rings.md`: the start point, the facts that show how you found it (entry points, import counts), and the units and boundaries of each ring.
+- Do not tell a goldfish the ring or why a unit is in it.
+
 ## 7. Forbidden fixes (hacks)
 
 Do not use any of these. A fix that contains one is rejected.
@@ -235,11 +268,19 @@ If a correct fix needs a decision that you cannot make, do not hack. Mark the bu
 
 ## 8. The round loop
 
-Do the steps in order. Then start the next round.
+The hunt has two phases.
+
+**Phase 1 — Rings.** Start at ring 0. Do rounds on the current ring only. When a round on that ring is clean (0 CONFIRMED findings), move to the next ring. If a ring is not clean after RING_ROUND_CAP rounds, write its open items in `.bughunt/rounds.md` and move to the next ring.
+
+**Phase 2 — Final sweep.** After the last ring, do rounds on all rings together: all units and all boundaries. Continue until one full-sweep round is clean. This phase is necessary, because fixes in outer rings can change files in inner rings.
+
+Each round does Steps A–G in order. After each round, write the phase, the ring, and the round count in `.bughunt/rounds.md`.
 
 ### Step A — HUNT
 
-Start Hunters for every unit with the lenses for its kind (Section 6 table), and for every boundary with L5. Use new subagents every round. Run MAX_PARALLEL at a time. Wait for all of them to finish.
+The round scope is the current ring in phase 1, or all rings in phase 2. Start Hunters for every unit in the round scope with the lenses for its kind (Section 6 table), and for every boundary in the round scope with L5. Use new subagents every round. Run MAX_PARALLEL at a time. Wait for all of them to finish.
+
+A finding can point to a file outside the round scope. Process it in the same way as all other findings.
 
 ### Step B — TRIAGE (you)
 
@@ -287,7 +328,8 @@ Update `.bughunt/ledger.md` and `.bughunt/rounds.md`. Then print this block in t
 
 ```
 === BUGHUNT ROUND <n> RESULT ===
-sweep: full | partial   units: <x>/<total>   boundaries: <y>/<total>
+phase: rings | final   ring: <k> <name> | all   ring rounds: <r>/<RING_ROUND_CAP>
+sweep: ring | full   units: <x>/<total>   boundaries: <y>/<total>
 units by kind: code <a> test <b> config <c> ci <d> scripts <e> infra <f> database <g> deps <h> docs <i>
 findings: new <a> | confirmed <b> | rejected <c> | uncertain <d>
 fixed: <e> (commits: <shas>)   blocked: <f>
@@ -295,24 +337,26 @@ build: exit <c>   tests: exit <c> (<pass>/<total>)   lint: exit <c>   typecheck:
 checkers: <name> exit <c>, <name> exit <c>, ...
 coverage: <pct> (baseline <pct>)   changed lines not covered: <n>
 clean round: YES | NO
+next: ring <k+1> <name> | same ring | final sweep | complete
 ```
 
 ## 9. Completion
 
 The hunt is COMPLETE when all of these are true:
 
-1. The last round was a full sweep with new Hunters, on all units of all kinds and all boundaries.
-2. That round had 0 CONFIRMED findings.
-3. Every CONFIRMED bug from all rounds is FIXED with APPROVE, or BLOCKED with a written reason.
-4. Build, tests, lint, typecheck, and all available checkers exit 0. The only exception is ENV failures from the baseline, and you must list them.
-5. Every tracked file is in a review unit or in the inventory skip list with a reason.
+1. Phase 1 went through every ring, from ring 0 outward.
+2. The last round was a phase 2 full sweep with new Hunters, on all units of all rings and kinds, and all boundaries.
+3. That round had 0 CONFIRMED findings.
+4. Every CONFIRMED bug from all rounds is FIXED with APPROVE, or BLOCKED with a written reason.
+5. Build, tests, lint, typecheck, and all available checkers exit 0. The only exception is ENV failures from the baseline, and you must list them.
+6. Every tracked file is in a review unit or in the inventory skip list with a reason.
 
 Then write `.bughunt/REPORT.md` and print:
 
 ```
 === BUGHUNT COMPLETE ===
 rounds: <n>   fixed: <x>   blocked: <y>   rejected: <z>   uncertain: <u>
-final clean round: <n>
+start point: <path>   rings done: 0–<k>   final clean round: <n>
 files covered: <n>/<tracked> (skipped: <k>, reasons in inventory.md)
 build/tests/lint/typecheck: exit <c>/<c>/<c>/<c>
 checkers: <name> exit <c>, ...
@@ -322,7 +366,7 @@ uncertain: <ID — one-line reason, each>
 ENV exceptions: <list or none>
 ```
 
-If ROUND_CAP rounds end with no clean round, print the same block with the title `=== BUGHUNT HALTED: ROUND CAP ===` and list all open items.
+If ROUND_CAP rounds end before a clean final sweep, print the same block with the title `=== BUGHUNT HALTED: ROUND CAP ===`. Say which phase and ring the hunt reached, and list all open items.
 
 ## 10. Ledger entry format
 
@@ -331,6 +375,7 @@ If ROUND_CAP rounds end with no clean round, print the same block with the title
 status: NEW | CONFIRMED | REJECTED | UNCERTAIN | FIXED | BLOCKED | WONTFIX (only the user sets WONTFIX)
 severity:
 kind: code | test | config | ci | scripts | infra | database | deps | docs | boundary
+ring: <ring of the unit or boundary that found it>
 location:
 defect:
 trigger:

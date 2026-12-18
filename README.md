@@ -2,7 +2,7 @@
 
 A Claude Code skill that finds bugs in a whole repository and fixes them at the root cause.
 
-It checks every file that the project owns: code, tests, config, CI/CD, scripts, infrastructure, database migrations, dependencies, and docs.
+It checks every file that the project owns: code, tests, config, CI/CD, scripts, infrastructure, database migrations, dependencies, and docs. It starts at the core of the project and moves outward, ring by ring, then ends with a full sweep.
 
 It uses the Elephant-Goldfish method. Fresh-context subagents (the goldfish) hunt, verify, find root causes, and review fixes. They get no history, so they have no bias. The main agent (the elephant) keeps the context, sends the work, and applies the fixes. The loop continues round after round until a full sweep by new hunters finds no confirmed bug.
 
@@ -18,9 +18,32 @@ It is made to run with the Claude Code `/goal` command.
 | Reasoner (goldfish) | Fresh | Finds the root cause, all other places with the same flaw, and the behaviors that must not change |
 | Fix Reviewer (goldfish) | Fresh | Checks the diff for root-cause fix, hacks, test coverage, and broken callers |
 
-Each round:
+### From the core outward
 
-1. **Hunt** — new hunters sweep every unit with the lenses for its file kind, plus one hunter for each boundary (code ↔ code, config, database, CI/infra, dependencies, docs).
+The hunt starts where you run it:
+
+- If you start Claude Code in a subfolder (for example `packages/api`), that folder is the core.
+- If you start it at the repo root, the skill finds the core: it finds the entry points, makes the import graph, and selects the units with the main domain logic.
+- You can also set the start point yourself with `START=path`.
+
+Then it moves outward:
+
+| Ring | Name | What it checks |
+| --- | --- | --- |
+| 0 | Core | The core code |
+| 1 | Near | Code that calls the core or that the core calls, the tests of rings 0 and 1, and the boundaries of the core |
+| 2 | Code | All other code and tests, including other packages |
+| 3 | Runtime | Config, database, and dependencies |
+| 4 | Delivery | CI/CD, scripts, and infrastructure |
+| 5 | Docs | Docs |
+
+**Phase 1 — Rings.** The skill does rounds on one ring until a round finds no confirmed bug, then it moves to the next ring. After `RING_ROUND_CAP` rounds on one ring, it moves on and records the open items.
+
+**Phase 2 — Final sweep.** After the last ring, it sweeps all rings together until one full sweep finds no confirmed bug. This catches anything that a fix in an outer ring broke in an inner ring.
+
+### Each round
+
+1. **Hunt** — new hunters sweep every unit in the round scope (one ring, or all rings in the final sweep) with the lenses for its file kind, plus one hunter for each boundary in scope.
 2. **Triage** — the elephant merges duplicates and drops findings that were rejected before.
 3. **Verify** — independent verifiers confirm or reject each finding. Critical and high findings get two verifiers. Only confirmed bugs go on to a fix.
 4. **Root cause** — a reasoner finds the real cause, the sibling sites, and the behaviors that must stay the same.
@@ -105,16 +128,16 @@ claude --permission-mode auto
 Then send this goal:
 
 ```text
-/goal Run the goldfish-bughunt skill and follow it exactly. The goal is met only when one of these is true: (1) your latest message shows the "=== BUGHUNT COMPLETE ===" block, and the transcript shows a final full-sweep round by new fresh subagents over all file kinds with 0 confirmed findings, every confirmed bug FIXED with an APPROVE fix review or BLOCKED with a written reason, every changed line covered by a test, and build, test, lint, typecheck and checker runs after the last fix that exit 0, with no test deleted, skipped or weakened and no suppression comment added; or (2) your latest message shows the "=== BUGHUNT HALTED: ROUND CAP ===" block.
+/goal Run the goldfish-bughunt skill and follow it exactly. The goal is met only when one of these is true: (1) your latest message shows the "=== BUGHUNT COMPLETE ===" block, and the transcript shows that phase 1 went through every ring from the core outward and that a final full-sweep round by new fresh subagents over all rings and file kinds had 0 confirmed findings, every confirmed bug FIXED with an APPROVE fix review or BLOCKED with a written reason, every changed line covered by a test, and build, test, lint, typecheck and checker runs after the last fix that exit 0, with no test deleted, skipped or weakened and no suppression comment added; or (2) your latest message shows the "=== BUGHUNT HALTED: ROUND CAP ===" block.
 ```
 
-To change the defaults, put them after the skill name, for example `/goal Run the goldfish-bughunt skill with ROUND_CAP=4 SCOPE=src/ and follow it exactly. ...`
+To change the defaults, put them after the skill name, for example `/goal Run the goldfish-bughunt skill with START=src/billing ROUND_CAP=10 and follow it exactly. ...`
 
 You can also start it with `/goldfish-bughunt` and no goal. Then Claude can stop before the loop is complete.
 
 ### First run
 
-Start with a small `SCOPE` and `ROUND_CAP=2`. Then you can see how many tokens one round uses before you run it on the whole repository.
+Start Claude Code in a small, important folder, or set `START=path`, and use `ROUND_CAP=3`. The first rounds work only on the core, so you can see how many tokens one round uses before the hunt moves outward.
 
 ### 3. While it runs
 
@@ -135,8 +158,10 @@ Start with a small `SCOPE` and `ROUND_CAP=2`. Then you can see how many tokens o
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `SCOPE` | whole repository | Paths to hunt in |
+| `START` | auto | Where the hunt starts: the folder you run in, or the detected core |
 | `MAX_PARALLEL` | 6 | Subagents that run at the same time |
-| `ROUND_CAP` | 8 | Stop after this many rounds if no round is clean |
+| `RING_ROUND_CAP` | 3 | Max rounds on one ring before it moves to the next ring |
+| `ROUND_CAP` | 15 | Max rounds in total; stop if the final sweep is not clean by then |
 | `UNIT_SIZE` | 1500–3000 lines | Size of one review unit |
 | `LENSES` | L1–L12 | Hunt lenses to use |
 | `MIN_SEVERITY` | low | Ignore findings below this level |
@@ -154,6 +179,7 @@ All state is in `.bughunt/` (git-ignored through `.git/info/exclude`), so the hu
 | `baseline.md` | Results before any fix |
 | `inventory.md` | Every tracked file, its kind, or why it is skipped |
 | `units.md`, `boundaries.md` | Review units and the boundaries between them |
+| `rings.md` | The start point, how it was found, and the units of each ring |
 | `ledger.md` | Every finding, its status, proof, root cause, fix commit, tests, coverage, and review |
 | `rounds.md` | Counts for each round |
 | `REPORT.md` | Final report |
@@ -168,7 +194,7 @@ Fixes go on a new branch `bughunt/<date>`, one commit per bug or root-cause grou
 
 ## Cost
 
-Each round starts 4 hunters for each code unit, 1 for each other unit, and 1 for each boundary, plus verifiers, reasoners, and reviewers. A large repository uses many tokens. To use fewer, lower `ROUND_CAP`, remove lenses, or set a smaller `SCOPE`.
+In each round, a code unit gets 4 hunters, each other unit gets 1, and each boundary gets 1. Then verifiers, reasoners, and reviewers are added. Ring rounds cover only part of the repository, so they cost less. The final sweep covers everything, so it costs the most. A large repository uses many tokens. To use fewer, lower `ROUND_CAP` or `RING_ROUND_CAP`, remove lenses, or set a smaller `SCOPE`.
 
 ## Credits
 
